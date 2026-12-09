@@ -165,9 +165,22 @@ checksum = "9aa0a35ce526cad28e8487490a9852c420ab24f130587c96a5cb6ba64d9e038d"
 
 [[package]]
 name = "lahl"
-version = "0.0.3"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e4a8c20e6464272551944241003a7a471449926cb9af9dc9b17fc80ff4bbe0d"
+checksum = "1305b07839cde7b7f039c51e6b1f8126057d22fd4f3ecfb5d1298fb9962e48cc"
+dependencies = [
+ "lahl-derive",
+]
+
+[[package]]
+name = "lahl-derive"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b44382b130f5596001c0a0b02ef397ca1add542a41130bcdaae046e120cfa37e"
+dependencies = [
+ "proc-macro2",
+ "syraise",
+]
 
 [[package]]
 name = "libc"
@@ -271,9 +284,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.104"
+version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9695f8df41bb4f3d222c95a67532365f569318332d03d5f3f67f37b20e6ebdf0"
+checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
@@ -493,6 +506,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "syraise"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "240e19f2723e275fabeaacaa2cdc972ff9c0351a46a319c2e830e9c277880fed"
+dependencies = [
+ "proc-macro2",
 ]
 
 [[package]]

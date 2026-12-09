@@ -1,83 +1,11 @@
-use spectra::{
-    RunConfiguration, parsing::extract_tests, run_tests_under_glob, runners, utilities::filter,
-};
+use spectra::parsing::extract_tests;
+use spectra::{RunConfiguration, run_tests_under_glob};
+// use spectra::utilities::filter;
+use spectra::runners;
 
-use lahl::{
-    CLI, Endpoint, NamedParameter, PositionalParameter, argument_result_or_out,
-    command_result_or_out,
-};
+use lahl::FromArgs;
+use std::path::PathBuf;
 use std::process::ExitCode;
-
-static TEST_POSITIONAL_PARAMETERS: &[PositionalParameter] = &[
-    PositionalParameter::single("pattern", "glob path to markdown files"),
-    PositionalParameter::single("command", "command to test against"),
-];
-
-// TODO timeout & ignore error
-static TEST_NAMED_PARAMETERS: &[NamedParameter] = &[
-    NamedParameter::value("only", "only run tests with *value* in the name"),
-    NamedParameter::value(
-        "only-cs",
-        "only run tests with *value* in the name (case-sensitive)",
-    ),
-    NamedParameter::value("skip", "skip tests with *value* in the name"),
-    NamedParameter::value(
-        "skip-cs",
-        "skip tests with *value* in the name (case-sensitive)",
-    ),
-    NamedParameter::boolean(
-        "interactive",
-        "use stdin <-> stdout communication rather that spawning for each test",
-    ),
-    NamedParameter::boolean(
-        "dry-run",
-        "run and print output of test cases without comparison",
-    ),
-    NamedParameter::boolean("infill", "replace ??? expected blocks with command output"),
-    NamedParameter::value("config", "YAML file with configuration for tests"),
-];
-
-static LIST_NAMED_PARAMETERS: &[PositionalParameter] = &[PositionalParameter::single(
-    "pattern",
-    "pattern to specification-markdown file",
-)];
-
-static LIST_PARAMETERS: &[NamedParameter] = &[
-    NamedParameter::boolean("debug", "print more information"),
-    NamedParameter::boolean("json", "print output as JSON"),
-    NamedParameter::value("cases-with-splitter", "print cases with passed splitter"),
-];
-
-static ENDPOINTS: &[Endpoint] = &[
-    Endpoint::new("info", "display information", &[], &[]),
-    Endpoint::new(
-        "test",
-        "run tests",
-        TEST_POSITIONAL_PARAMETERS,
-        TEST_NAMED_PARAMETERS,
-    ),
-    Endpoint::new(
-        "compare",
-        "run two programs against tests",
-        &[],
-        TEST_NAMED_PARAMETERS,
-    ),
-    Endpoint::new("list", "list tests", LIST_NAMED_PARAMETERS, LIST_PARAMETERS),
-    Endpoint::new_group(
-        "install",
-        "specification-test-in-cargo",
-        "run tests",
-        TEST_POSITIONAL_PARAMETERS,
-        &[],
-    ),
-];
-
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => err,
-    }
-}
 
 fn info() {
     let version = option_env!("CARGO_PKG_VERSION").unwrap_or_default();
@@ -95,59 +23,67 @@ fn info() {
     println!("spectra@{version}{last_commit}{run_id} (powered by 'simple-markdown-parser')");
 }
 
-fn run() -> Result<(), ExitCode> {
-    let cli = CLI::new(ENDPOINTS, "spectra", Some("info"));
-    let (binary_name, result) = cli.run();
+#[derive(FromArgs)]
+enum Spectra {
+    /// Print information
+    Info,
+    /// Run tests
+    Test(TestOptions),
+    /// Compare
+    Compare(TestOptions),
+    /// List tests
+    List {
+        #[lahl(positional)]
+        pattern: String,
+        cases_with_splitter: Option<String>,
+        as_json: bool,
+        debug: bool,
+        /// print markdown input. TODO temp
+        trace: bool,
+    },
+    // InstallSpecificationTests Etc
+}
 
-    let (selected, arguments) = command_result_or_out(result, &binary_name)?;
+#[derive(FromArgs)]
+struct TestOptions {
+    // TODO PathCollection
+    #[lahl(positional)]
+    pattern: String, // lahl::Bucket,
+    config_file: Option<PathBuf>,
+    /// Can simultaneously have `only` and `skip`
+    only: Option<String>,
+    /// Can simultaneously have `only` and `skip`. Skip applied first
+    skip: Option<String>,
+    /// TODO explain
+    interactive: bool,
+    /// Replaces `???` comment bodies with output.
+    infill: bool,
+    /// TODO explain
+    dry_run: bool,
+    /// print extra options
+    trace: bool,
+    /// runners. TODO should be one or `x=runner`. What about postfix --dry-run. This should not accept flags etc
+    #[lahl(literal)]
+    with: lahl::collections::TrailingArguments,
+}
 
-    match selected.name {
-        "info" => {
-            info();
-            Ok(())
+fn main() -> ExitCode {
+    let command = match Spectra::from_env_args() {
+        Ok(command) => command,
+        Err(err) => {
+            return err.print_with_exit_code();
         }
-        "test" | "compare" => {
-            let mut pattern = None;
-            let mut command = None;
-            let mut config_file = None;
-            let mut run_configuration = RunConfiguration::default();
+    };
 
-            for argument in arguments {
-                let argument = argument_result_or_out(argument)?;
-                match argument.name {
-                    "pattern" => {
-                        pattern = argument.value;
-                    }
-                    "command" => {
-                        command = argument.value;
-                    }
-                    "config" => {
-                        config_file = argument.value;
-                    }
-                    // skip and including options
-                    name @ ("only" | "skip" | "only-cs" | "skip-cs") => {
-                        let matcher = argument.value.unwrap();
-                        let filter = filter::GlobPattern {
-                            case_sensitive: name.ends_with("-cs"),
-                            positive: name.starts_with("only"),
-                            matcher: glob::Pattern::new(&matcher).expect("invalid glob pattern"),
-                        };
-                        run_configuration.filter = Some(Box::new(filter));
-                    }
-                    // run configuration
-                    "interactive" => run_configuration.interactive = true,
-                    "dry-run" => run_configuration.dry_run = true,
-                    "infill" => run_configuration.infill = true,
-                    // // command configuration
-                    // "ignore-exit-code" => command_configuration.ignore_exit_code = true,
-                    // "stdin-stdout-communication" => command_configuration.stdin_stdout_communication = true,
-                    argument => unreachable!("{argument:?}"),
-                }
-            }
+    let compare = matches!(command, Spectra::Compare(_));
 
-            let pattern = pattern.unwrap();
-
-            if selected.name == "compare" {
+    match command {
+        Spectra::Info => {
+            info();
+            ExitCode::SUCCESS
+        }
+        Spectra::Test(options) | Spectra::Compare(options) => {
+            if compare {
                 todo!();
                 // let command_pattern = command.unwrap();
                 // // command'S'
@@ -165,69 +101,59 @@ fn run() -> Result<(), ExitCode> {
                 //     Err(ExitCode::FAILURE)
                 // }
             } else {
-                let command = command.unwrap();
-                let runner: Box<dyn crate::runners::Runner> = if let Some(after) =
-                    command.strip_prefix("rust:")
-                {
-                    let (before, name) = after.rsplit_once("::").unwrap_or((after, "test"));
-                    let (path, example) = if let Some(example) = before.strip_prefix("examples/") {
-                        (".", Some(example))
-                    } else if let Some((path, example)) = before.rsplit_once("/examples/") {
-                        (path, Some(example))
-                    } else {
-                        (before, None)
-                    };
-                    let runner = runners::compiled::rust::Rust::new(path, name, example).unwrap();
-                    Box::new(runner)
-                } else if let Some(after) = command.strip_prefix("shell:") {
-                    Box::new(match after {
-                        "shell" => crate::runners::shell::ShellRunner::Shell,
-                        "zsh" => crate::runners::shell::ShellRunner::Zsh,
-                        "bash" => crate::runners::shell::ShellRunner::Bash,
-                        shell => panic!("unknown {shell:?}"),
-                    })
+                let mut runners = runners::Runners::default();
+
+                let with = options.with.0;
+                if with.len() == 1 {
+                    let first = &with[0];
+                    runners.add_default(runners::runner_from_string(first));
                 } else {
-                    Box::new(runners::program::Command::new(&command))
+                    for arg in with {
+                        if let Some(after) = arg.strip_prefix("--")
+                            && let Some((name, after)) = after.split_once('=')
+                        {
+                            runners.add(name.to_owned(), runners::runner_from_string(after));
+                        } else {
+                            panic!("expected --*name*=*command*");
+                        }
+                    }
+                }
+
+                let run_configuration = RunConfiguration {
+                    interactive: options.interactive,
+                    dry_run: options.dry_run,
+                    infill: options.infill,
+                    no_colors: false,               // options.no_colors,
+                    filter: None,                   // options.filter,
+                    skip_print_test_results: false, // options.skip_print_test_results,
                 };
 
-                let runners = crate::runners::Runners::new(runner);
-                let result =
-                    run_tests_under_glob(&pattern, runners, &run_configuration, config_file);
+                let result = run_tests_under_glob(
+                    &options.pattern,
+                    runners,
+                    &run_configuration,
+                    options.config_file,
+                    options.trace,
+                );
+
                 if result.is_ok() {
-                    Ok(())
+                    ExitCode::SUCCESS
                 } else {
-                    Err(ExitCode::FAILURE)
+                    ExitCode::FAILURE
                 }
             }
         }
-        "list" => {
-            let mut pattern = None;
-            let mut debug = false;
-            let mut as_json = false;
-            let mut case_splitter = None;
-
-            // TODO filter
-
-            for argument in arguments {
-                let argument = argument_result_or_out(argument)?;
-                match argument.name {
-                    "pattern" => {
-                        pattern = argument.value;
-                    }
-                    "debug" => {
-                        debug = true;
-                    }
-                    "json" => {
-                        as_json = true;
-                    }
-                    "cases-with-splitter" => {
-                        case_splitter = argument.value;
-                    }
-                    argument => unreachable!("{argument}"),
-                }
-            }
-
-            let pattern = pattern.unwrap();
+        Spectra::List {
+            pattern,
+            debug,
+            as_json,
+            cases_with_splitter,
+            trace,
+        } => {
+            // let mut pattern = None;
+            // let mut debug = false;
+            // let mut as_json = false;
+            // let mut case_splitter = None;
 
             let mut count = 0;
             let mut files = 0;
@@ -241,8 +167,8 @@ fn run() -> Result<(), ExitCode> {
 
             for path in paths {
                 let content = std::fs::read_to_string(&path).unwrap();
-                let input =
-                    extract_tests(&content, &spectra::Options::default()).expect("TODO unwrap");
+                let input = extract_tests(&content, &spectra::Options::default(), trace)
+                    .expect("TODO unwrap");
                 if as_json {
                     for test in &input.tests {
                         if json_buf.len() > 1 {
@@ -251,10 +177,21 @@ fn run() -> Result<(), ExitCode> {
                         // FUTURE json_builder_macro should support `Option`
                         // let transform = test.transform.as_option().map(|transform| format!("{:?}", test.transform));
                         let transform = format!("{:?}", test.transform);
+                        // TODO
+                        let expected = match test.expected {
+                            spectra::Expected::Valid(spectra::utilities::TextWithSource(
+                                ref inner,
+                                _,
+                            )) => format!("{inner}"),
+                            spectra::Expected::Invalid(spectra::utilities::TextWithSource(
+                                ref inner,
+                                _,
+                            )) => format!("{inner}"),
+                        };
                         json_buf.push_str(&json_builder_macro::json! {
                             name: test.name,
                             case: test.case,
-                            expected: test.expected.0,
+                            expected: expected,
                             transform: transform,
                             wildcard_lines: test.wildcard_lines,
                             merge_stderr: test.merge_stderr,
@@ -263,13 +200,13 @@ fn run() -> Result<(), ExitCode> {
                         });
                     }
                 } else {
-                    if case_splitter.is_none() {
+                    if cases_with_splitter.is_none() {
                         println!("--- {path} ---", path = path.display());
                     }
                     for test in &input.tests {
                         if debug {
                             println!("{test:?}");
-                        } else if let Some(splitter) = &case_splitter {
+                        } else if let Some(ref splitter) = cases_with_splitter {
                             if count > 0 {
                                 println!("{splitter}");
                             }
@@ -290,58 +227,20 @@ fn run() -> Result<(), ExitCode> {
                 json_buf.push(']');
                 println!("{json_buf}");
             } else {
-                eprintln!("found {count} tests across {files} files");
-            }
-            Ok(())
-        }
-        "specification-test-in-cargo" => {
-            use std::io::Write;
-
-            let mut pattern = None;
-            let mut command = None;
-
-            for argument in arguments {
-                let argument = argument_result_or_out(argument)?;
-                match argument.name {
-                    "pattern" => {
-                        pattern = argument.value;
-                    }
-                    "command" => {
-                        command = argument.value;
-                    }
-                    argument => unreachable!("{argument}"),
+                // TODO this is a mess
+                if count > 0 && files > 0 {
+                    let cs = if count == 1 { "" } else { "s" };
+                    let fs = if files == 1 { "" } else { "s" };
+                    eprintln!("found {count} test{cs} across {files} file{fs}");
+                } else if files == 0 {
+                    eprintln!("no files matched pattern");
+                } else {
+                    let fs = if files == 1 { "" } else { "s" };
+                    eprintln!("no tests in {files} file{fs}");
                 }
             }
 
-            let pattern = pattern.unwrap();
-            let command = command.unwrap();
-
-            {
-                let mut cargo_toml = std::fs::File::options()
-                    .append(true)
-                    .open("Cargo.toml")
-                    .expect("Cannot open Cargo.toml");
-
-                writeln!(&mut cargo_toml).unwrap();
-                writeln!(&mut cargo_toml, "[[test]]").unwrap();
-                writeln!(&mut cargo_toml, "name = \"specification\"").unwrap();
-                writeln!(&mut cargo_toml, "harness = false").unwrap();
-            }
-
-            {
-                let _ = std::fs::create_dir("tests");
-                let mut test_file = std::fs::File::create_new("tests/specification.rs")
-                    .expect("Cannot create tests/specification.rs");
-
-                writeln!(&mut test_file, "use std::process::{{Command, ExitCode}};").unwrap();
-                writeln!(&mut test_file, "fn main() -> ExitCode {{").unwrap();
-                writeln!(&mut test_file, "let output = Command::new(\"spectra\").arg(\"test\").arg(\"{pattern}\").arg(\"{command}\").status().unwrap();").unwrap();
-                writeln!(&mut test_file, "if output.code().is_none_or(|item| item == 0) {{ ExitCode::SUCCESS }} else {{ ExitCode::FAILURE }}").unwrap();
-                writeln!(&mut test_file, "}}").unwrap();
-            }
-
-            Ok(())
+            ExitCode::SUCCESS
         }
-        _ => unreachable!(),
     }
 }

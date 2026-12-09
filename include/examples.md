@@ -1,5 +1,6 @@
 ---
-transform: falsy
+format:
+    transform: falsy
 ---
 
 ### Skip
@@ -110,59 +111,77 @@ c3!
         section: "A",
         name: "A1",
         case: "a1?",
-        expected: "a1!",
+        expected: Valid(
+            "a1!",
+        ),
     },
     Test {
         section: "A",
         name: "A2",
         case: "a2?",
-        expected: "a2!",
+        expected: Valid(
+            "a2!",
+        ),
         skip: true,
     },
     Test {
         section: "A",
         name: "A3",
         case: "a3?",
-        expected: "a3!",
+        expected: Valid(
+            "a3!",
+        ),
     },
     Test {
         section: "B",
         name: "B1",
         case: "b1?",
-        expected: "b1!",
+        expected: Valid(
+            "b1!",
+        ),
         skip: true,
     },
     Test {
         section: "B",
         name: "B2",
         case: "b2?",
-        expected: "b2!",
+        expected: Valid(
+            "b2!",
+        ),
         skip: true,
     },
     Test {
         section: "B",
         name: "B3",
         case: "b3?",
-        expected: "b3!",
+        expected: Valid(
+            "b3!",
+        ),
         skip: true,
     },
     Test {
         section: "C",
         name: "C1",
         case: "c1?",
-        expected: "c1!",
+        expected: Valid(
+            "c1!",
+        ),
     },
     Test {
         section: "C",
         name: "C2",
         case: "c2?",
-        expected: "c2!",
+        expected: Valid(
+            "c2!",
+        ),
     },
     Test {
         section: "C",
         name: "C3",
         case: "c3?",
-        expected: "c3!",
+        expected: Valid(
+            "c3!",
+        ),
         skip: true,
     },
 ]
@@ -172,7 +191,8 @@ c3!
 
 ````markdown
 ---
-lists-as-expected: true
+format:
+    lists-as-expected: true
 ---
 
 ### A
@@ -189,7 +209,9 @@ case
     Test {
         name: "A",
         case: "case",
-        expected: "- expected",
+        expected: Valid(
+            "- expected",
+        ),
     },
 ]
 ```
@@ -198,7 +220,8 @@ case
 
 ````markdown
 ---
-transform: basic
+format:
+    transform: basic
 ---
 
 ### A
@@ -217,7 +240,9 @@ expected
     Test {
         name: "A",
         case: "case",
-        expected: "expected",
+        expected: Valid(
+            "expected",
+        ),
         transform: Basic,
     },
 ]
@@ -246,7 +271,9 @@ expected
     Test {
         name: "A",
         case: "case",
-        expected: "expected",
+        expected: Valid(
+            "expected",
+        ),
         merge_stderr: true,
     },
 ]
@@ -256,7 +283,8 @@ expected
 
 ````markdown
 ---
-wildcard-lines: true
+format:
+    wildcard-lines: true
 ---
 
 ### A
@@ -275,7 +303,9 @@ expected
     Test {
         name: "A",
         case: "case",
-        expected: "expected",
+        expected: Valid(
+            "expected",
+        ),
         wildcard_lines: true,
     },
 ]

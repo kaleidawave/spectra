@@ -4,8 +4,10 @@ pub mod utilities;
 
 use colored::Colorize as Colourise;
 use runners::{Runner, Runners};
-use std::io;
 use utilities::{filter, is_equal_ignore_new_line_sequence, run_in_alternative_display};
+
+use std::io;
+use std::path::PathBuf;
 
 #[derive(Debug)]
 pub struct Test {
@@ -18,7 +20,7 @@ pub struct Test {
     /// the actual case
     pub case: String,
     /// the expected output
-    pub expected: utilities::TextWithSource,
+    pub expected: Expected,
     /// has (skip) in title. We add it to the list of tests to make user aware
     pub skip: bool,
     /// whether to merge stderr stream into the expected test out
@@ -31,6 +33,44 @@ pub struct Test {
     pub runner_name: String,
 }
 
+#[derive(Debug)]
+pub enum Expected {
+    Valid(utilities::TextWithSource),
+    Invalid(utilities::TextWithSource),
+}
+
+impl Expected {
+    pub fn new_valid(text: String, location: utilities::SliceRange) -> Self {
+        Self::Valid(utilities::TextWithSource(text, location))
+    }
+
+    pub fn new_invalid(text: String, location: utilities::SliceRange) -> Self {
+        Self::Invalid(utilities::TextWithSource(text, location))
+    }
+
+    pub fn is_infill(&self) -> bool {
+        matches!(self, Self::Valid(utilities::TextWithSource(source, _)) if source == "???")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Valid(utilities::TextWithSource(source, _)) if source == "")
+    }
+
+    pub fn as_valid(&self) -> Option<&str> {
+        match self {
+            Expected::Valid(utilities::TextWithSource(text, _)) => Some(text),
+            Expected::Invalid(_) => None,
+        }
+    }
+
+    pub fn as_invalid(&self) -> Option<&str> {
+        match self {
+            Expected::Invalid(utilities::TextWithSource(text, _)) => Some(text),
+            Expected::Valid(_) => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct RunConfiguration {
     pub interactive: bool,
@@ -41,18 +81,41 @@ pub struct RunConfiguration {
     pub skip_print_test_results: bool,
 }
 
-pub struct Input {
+pub struct Tests {
     pub tests: Vec<Test>,
-    pub expected_runner: Option<String>,
+    /// This can be specified in the file, not just by the command
+    pub include_runner: Option<Box<dyn Runner>>,
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct Options {
-    pub lists_as_expected: bool,
+    // TODO per runner?
     pub merge_stderr: bool,
+    pub parsing: ParseOptions,
+    pub shell: ShellOptions,
+    pub expected_runner: Option<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ParseOptions {
+    pub lists_as_expected: bool,
     pub wildcard_lines: bool,
     pub transform: options::TransformOutput,
     pub include_language_as_option: bool,
+    pub individual_shell_tests: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ShellOptions {
+    pub default: Option<String>,
+    pub aliases: Vec<ShellAlias>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ShellAlias {
+    pub name: String,
+    pub before: Option<String>,
+    pub alias: String,
 }
 
 #[derive(Debug, Default)]
@@ -73,12 +136,21 @@ impl TestResults {
     }
 }
 
+static DOTS: &str = "........................................................";
+
 pub fn run_tests(
     tests: &[Test],
     runners: &mut runners::Runners,
     configuration: &RunConfiguration,
 ) -> TestResults {
     let mut results = TestResults::default();
+
+    // TODO needs transform
+    let max_len: usize = tests
+        .iter()
+        .map(|test| test.name.len())
+        .max()
+        .unwrap_or_default();
 
     for test in tests {
         results.count += 1;
@@ -94,6 +166,7 @@ pub fn run_tests(
         }
 
         let name: std::borrow::Cow<'_, str> = utilities::colour_test_name(&test.name);
+        let dots: &str = &DOTS[test.name.len()..max_len + 3];
 
         if configuration.dry_run {
             // TODO should dry run print debug out
@@ -108,7 +181,12 @@ pub fn run_tests(
                                 let output = test.transform.transform(output);
                                 eprintln!("Test {name}\nrecieved:\n{output}");
                             }
-                            Err(output) => eprintln!("Test {name}\nerrored: {output}"),
+                            Err(output) => {
+                                eprintln!("Test {name}\nerrored: {output}");
+                                if !output.ends_with('\n') {
+                                    eprintln!();
+                                }
+                            }
                         }
 
                         let mut input = String::new();
@@ -131,19 +209,25 @@ pub fn run_tests(
                     }
                 }
             }
-        } else if configuration.infill && test.expected.0 == "???" {
+        } else if configuration.infill && test.expected.is_infill() {
             if !skip_test {
                 let runner = runners.get(&test.runner_name).expect("no runner");
                 let result = runner.run(test);
                 match result {
                     Ok((output, _debug)) => {
-                        let output = test.transform.transform(output);
-                        results.changes.push((test.expected.1.clone(), output));
-                        println!("test {name} ... {result}", result = "infilled".purple());
+                        let Expected::Valid(utilities::TextWithSource(_, ref position)) =
+                            test.expected
+                        else {
+                            unreachable!()
+                        };
+                        let mut output = test.transform.transform(output);
+                        output.truncate(output.trim_end().len());
+                        results.changes.push((position.clone(), output));
+                        println!("test {name} {dots} {result}", result = "infilled".purple());
                     }
                     Err(output) => {
                         println!(
-                            "test {name} ... {result} {output}",
+                            "test {name} {dots} {result} {output}",
                             result = "errored".red()
                         );
                     }
@@ -151,35 +235,61 @@ pub fn run_tests(
             }
         } else if skip_test {
             if !configuration.skip_print_test_results {
-                println!("test {name} ... {result}", result = "skipped".blue());
+                println!("test {name} {dots} {result}", result = "skipped".blue());
             }
         } else {
-            let runner = runners.get(&test.runner_name).expect("no runner");
+            let Some(runner) = runners.get(&test.runner_name) else {
+                panic!(
+                    "No runner named: {runner_name:?}",
+                    runner_name = &test.runner_name
+                );
+            };
             let result = runner.run(test);
-            let result = match result {
+            let result: Result<(), (String, String)> = match result {
                 Ok((output, debug)) => {
-                    let output = test.transform.transform(output);
-                    if is_equal_ignore_new_line_sequence(
-                        &output,
-                        &test.expected.0,
-                        test.wildcard_lines,
-                    ) {
-                        Ok(())
+                    if let Expected::Valid(utilities::TextWithSource(ref expected, _)) =
+                        test.expected
+                    {
+                        let output = test.transform.transform(output);
+                        if is_equal_ignore_new_line_sequence(
+                            &output,
+                            &expected,
+                            test.wildcard_lines,
+                        ) {
+                            Ok(())
+                        } else {
+                            let comparison =
+                                pretty_assertions::StrComparison::new(&expected, &output)
+                                    .to_string();
+                            Err((comparison, debug))
+                        }
                     } else {
-                        let comparison =
-                            pretty_assertions::StrComparison::new(&test.expected.0, &output)
-                                .to_string();
-                        Err((comparison, debug))
+                        Err((output, "Expected fail, got valid".to_owned()))
                     }
                 }
-                Err(err) => Err((String::default(), err)),
+                Err(err) => {
+                    if let Expected::Invalid(utilities::TextWithSource(ref expected, _)) =
+                        test.expected
+                    {
+                        // let err = test.transform.transform(err);
+                        if is_equal_ignore_new_line_sequence(&err, &expected, test.wildcard_lines) {
+                            Ok(())
+                        } else {
+                            let comparison =
+                                pretty_assertions::StrComparison::new(&expected, &err).to_string();
+                            Err((comparison, err))
+                        }
+                    } else {
+                        Err((String::default(), err))
+                    }
+                }
             };
 
             if !configuration.skip_print_test_results {
                 if result.is_ok() {
-                    println!("test {name} ... {result}", result = "ok".green()); // "passed"?
+                    println!("test {name} {dots} {result}", result = "ok".green()); // "passed"?
                 } else {
-                    println!("test {name} ... {result}", result = "fail".red()); // "failed" ?
+                    println!("test {name} {dots} {result}", result = "fail".red()); // "failed" ?
                 }
             }
 
@@ -192,19 +302,15 @@ pub fn run_tests(
     results
 }
 
+/// Including parsing and running options
 pub fn run_tests_under_glob(
     pattern: &str,
     mut runners: Runners,
     configuration: &RunConfiguration,
-    config_file: Option<String>,
+    config_file: Option<PathBuf>,
+    trace: bool,
 ) -> Result<(), usize> {
-    let now = std::time::Instant::now();
     let mut results = TestResults::default();
-
-    let paths = glob::glob(pattern)
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|path| path.is_file());
 
     let test_options = if let Some(config_file) = config_file {
         let file = std::fs::read_to_string(config_file).unwrap();
@@ -213,9 +319,45 @@ pub fn run_tests_under_glob(
         Options::default()
     };
 
+    if trace {
+        dbg!(&test_options);
+    }
+
+    for alias in &test_options.shell.aliases {
+        if let Some(ref before) = alias.before {
+            use std::process::Command;
+
+            let mut iter = crate::utilities::ArgumentIter::new(before);
+            let name = iter.next().expect("no command name");
+
+            let mut command = Command::new(&*name);
+            command.args(iter.map(|arg| -> String { arg.into_owned() })); // TODO?
+            let mut child = command.spawn().unwrap();
+            // TODO hide stderr etc?
+            let status = child.wait().unwrap();
+            if !status.success() {
+                eprintln!("Before step failed");
+                return Err(0);
+            }
+        }
+    }
+
+    let paths = glob::glob(pattern)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|path| path.is_file());
+
+    let now = std::time::Instant::now();
+
     for path in paths {
         let content = std::fs::read_to_string(&path).unwrap();
-        let input = parsing::extract_tests(&content, &test_options).expect("TODO cargo parsing");
+        let input =
+            parsing::extract_tests(&content, &test_options, trace).expect("TODO cargo parsing");
+        if let Some(runner) = input.include_runner {
+            // TODO if existing
+            let name = test_options.expected_runner.clone().unwrap_or_default();
+            runners.add(name, runner);
+        }
         let mut result = run_tests(&input.tests, &mut runners, configuration);
         if !result.changes.is_empty() {
             utilities::changes::apply_changes(
@@ -251,7 +393,8 @@ pub fn run_tests_under_content(
     mut runners: Runners,
     configuration: &RunConfiguration,
 ) -> Result<(), usize> {
-    let input = parsing::extract_tests(content, &Options::default()).expect("TODO cargo parsing");
+    let input =
+        parsing::extract_tests(content, &Options::default(), false).expect("TODO cargo parsing");
     let count = input.tests.len();
 
     println!("\nrunning {count} tests");
@@ -389,7 +532,7 @@ pub mod options {
 
 #[unsafe(no_mangle)]
 unsafe extern "Rust" fn parse_tests(on: &str) -> Result<String, String> {
-    let input = parsing::extract_tests(on, &Options::default());
+    let input = parsing::extract_tests(on, &Options::default(), false);
     match input {
         Ok(input) => Ok(format!("{input:#?}", input = input.tests)),
         Err(err) => Err(format!("{err:?}")),
